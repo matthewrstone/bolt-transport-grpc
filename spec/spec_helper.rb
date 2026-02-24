@@ -2,6 +2,14 @@
 
 $LOAD_PATH.unshift(File.join(__dir__, '..', 'lib'))
 
+begin
+  require 'bolt'
+  require 'bolt/result'
+  require 'bolt/config/transport/grpc'
+rescue LoadError
+  # Bolt not available — tests will mock what they need
+end
+
 RSpec.configure do |config|
   config.expect_with :rspec do |expectations|
     expectations.include_chain_clauses_in_custom_matcher_descriptions = true

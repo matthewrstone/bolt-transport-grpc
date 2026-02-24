@@ -28,6 +28,8 @@ bundle exec rake proto:compile
 
 The `proto:compile` step generates the Ruby gRPC stubs from the vendored `.proto` files into `lib/bolt/transport/generated/`. These are gitignored and must be compiled locally.
 
+The project is packaged as a path gem (`bolt_transport_grpc`) that automatically registers the `grpc` transport with Bolt when loaded via Bundler. The `Gemfile` references `gem 'bolt_transport_grpc', path: '.'`, which triggers the registration at require time.
+
 ## Configuration
 
 ### inventory.yaml
@@ -95,20 +97,48 @@ bolt command run '/interfaces/interface[name=*]/state' --targets panos --transpo
 
 ### Run tasks
 
-#### gnmi_get
+Task names use the `grpc::` module prefix when invoked through Bolt.
+
+#### grpc::gnmi_get
 
 Perform a gNMI Get with an explicit path parameter:
 
 ```bash
-bolt task run gnmi_get path='/interfaces/interface' --targets panos --transport grpc
+bolt task run grpc::gnmi_get path='/interfaces/interface' --targets panos
 ```
 
-#### gnmi_capabilities
+#### grpc::gnmi_set
+
+Perform a gNMI Set (update, replace, or delete):
+
+```bash
+# Update a config value
+bolt task run grpc::gnmi_set \
+  path='/interfaces/interface[name=ethernet1/1]/config' \
+  operation=update \
+  val='{"description":"uplink"}' \
+  --targets panos
+
+# Replace an entire config subtree
+bolt task run grpc::gnmi_set \
+  path='/system/config' \
+  operation=replace \
+  val='{"hostname":"fw2","domain-name":"lab.example.com"}' \
+  --targets panos
+
+# Delete a config path
+bolt task run grpc::gnmi_set \
+  path='/interfaces/interface[name=ethernet1/3]' \
+  operation=delete \
+  --targets panos
+```
+
+#### grpc::gnmi_capabilities
 
 Query the device for its supported OpenConfig models and gNMI version:
 
 ```bash
-bolt task run gnmi_capabilities --targets panos --transport grpc
+bolt task run grpc::gnmi_capabilities --targets panos
 ```
 
 Example output:
@@ -129,6 +159,24 @@ Example output:
 ```
 
 This is useful for discovering which OpenConfig models the firewall supports before querying specific paths.
+
+### Run plans
+
+#### grpc::audit_config
+
+Audit configuration across targets:
+
+```bash
+bolt plan run grpc::audit_config --targets panos paths='["/system/config"]'
+```
+
+#### grpc::configure_interfaces
+
+Configure interfaces on targets:
+
+```bash
+bolt plan run grpc::configure_interfaces --targets panos
+```
 
 ## OpenConfig path reference
 
@@ -178,10 +226,15 @@ All responses are returned as JSON with a `status` field:
 
 **Failure:**
 
+When run through Bolt, errors are wrapped in `Bolt::Result` with the `_error` key:
+
 ```json
 {
-  "status": "failure",
-  "error": "gNMI Get failed: 14:Connection refused"
+  "_error": {
+    "kind": "puppetlabs.tasks/exception-error",
+    "msg": "gNMI Get failed: 14:Connection refused",
+    "details": {}
+  }
 }
 ```
 

@@ -8,43 +8,53 @@ require 'gnmi/gnmi_services_pb'
 require 'bolt/transport/grpc'
 
 RSpec.describe Bolt::Transport::GRPC do
-  let(:config_options) do
-    {
-      'host' => 'firewall1.example.com',
-      'port' => 9339,
-      'username' => 'admin',
-      'password' => 'secret',
-      'tls' => true,
-      'skip_verify' => true
-    }
+  let(:transport_config) do
+    instance_double(
+      Bolt::Config::Transport::GRPC,
+      to_h: {
+        'port' => 9339,
+        'username' => 'admin',
+        'password' => 'secret',
+        'tls' => true,
+        'skip_verify' => true,
+        'timeout' => 10
+      }
+    )
+  end
+
+  let(:target) do
+    instance_double(
+      'Bolt::Target',
+      host: 'firewall1.example.com',
+      transport_config: transport_config,
+      safe_name: 'firewall1.example.com',
+      name: 'firewall1.example.com'
+    )
   end
 
   let(:mock_connection) { instance_double(Bolt::Transport::GRPC::Connection) }
 
-  subject(:transport) { described_class.new(config_options) }
+  subject(:transport) { described_class.new }
 
   before do
+    allow(Bolt::Transport::GRPC::Config).to receive(:new).and_return(
+      instance_double(Bolt::Transport::GRPC::Config,
+                      to_connection_opts: {
+                        host: 'firewall1.example.com',
+                        port: 9339,
+                        username: 'admin',
+                        password: 'secret',
+                        tls: true,
+                        skip_verify: true
+                      })
+    )
     allow(Bolt::Transport::GRPC::Connection).to receive(:new).and_return(mock_connection)
+    allow(mock_connection).to receive(:close)
   end
 
   describe '#initialize' do
-    it 'creates a Config from the options hash' do
-      t = described_class.new(config_options)
-      expect(t.config).to be_a(Bolt::Transport::GRPC::Config)
-      expect(t.config.host).to eq('firewall1.example.com')
-    end
-
-    it 'creates a Connection from the config' do
-      expect(Bolt::Transport::GRPC::Connection).to receive(:new).with(
-        host: 'firewall1.example.com',
-        port: 9339,
-        username: 'admin',
-        password: 'secret',
-        tls: true,
-        skip_verify: true
-      ).and_return(mock_connection)
-
-      described_class.new(config_options)
+    it 'creates a transport instance inheriting from Bolt::Transport::Base' do
+      expect(transport).to be_a(Bolt::Transport::Base)
     end
   end
 
@@ -72,21 +82,23 @@ RSpec.describe Bolt::Transport::GRPC do
       )
     end
 
-    it 'calls connection.get with the command as a path' do
+    it 'returns a Bolt::Result with get response data' do
       expect(mock_connection).to receive(:get).with('/interfaces/interface').and_return(get_response)
 
-      result = transport.run_command('/interfaces/interface')
-      expect(result).to be_a(Hash)
-      expect(result['status']).to eq('success')
+      result = transport.run_command(target, '/interfaces/interface')
+      expect(result).to be_a(Bolt::Result)
+      expect(result.value['status']).to eq('success')
+      expect(result.value['notifications']).to be_an(Array)
+      expect(result.value['notifications'].length).to eq(1)
     end
 
-    it 'returns parsed notification data in the result' do
+    it 'returns parsed notification data' do
       expect(mock_connection).to receive(:get).with('/interfaces/interface').and_return(get_response)
 
-      result = transport.run_command('/interfaces/interface')
-      expect(result['notifications']).to be_an(Array)
-      expect(result['notifications'].length).to eq(1)
-      expect(result['notifications'][0]['updates']).to be_an(Array)
+      result = transport.run_command(target, '/interfaces/interface')
+      updates = result.value['notifications'][0]['updates']
+      expect(updates).to be_an(Array)
+      expect(updates[0]['val']).to be_a(Hash)
     end
 
     it 'returns error result on gRPC failure' do
@@ -94,20 +106,23 @@ RSpec.describe Bolt::Transport::GRPC do
         Bolt::Transport::GRPC::ConnectionError.new('gNMI Get failed: Connection refused')
       )
 
-      result = transport.run_command('/interfaces/interface')
-      expect(result['status']).to eq('failure')
-      expect(result['error']).to match(/Connection refused/)
+      result = transport.run_command(target, '/interfaces/interface')
+      expect(result).to be_a(Bolt::Result)
+      expect(result.error_hash).to be_a(Hash)
+      expect(result.error_hash['msg']).to match(/Connection refused/)
     end
 
     it 'handles wildcard paths' do
       expect(mock_connection).to receive(:get).with('/interfaces/interface[name=*]/state').and_return(get_response)
 
-      result = transport.run_command('/interfaces/interface[name=*]/state')
-      expect(result['status']).to eq('success')
+      result = transport.run_command(target, '/interfaces/interface[name=*]/state')
+      expect(result.value['status']).to eq('success')
     end
   end
 
   describe '#run_task' do
+    let(:task) { instance_double('Bolt::Task', name: 'grpc::gnmi_get') }
+
     context 'gnmi_get task' do
       let(:get_response) do
         Gnmi::GetResponse.new(
@@ -130,18 +145,30 @@ RSpec.describe Bolt::Transport::GRPC do
       it 'dispatches to connection.get with the path argument' do
         expect(mock_connection).to receive(:get).with('/system/config').and_return(get_response)
 
-        result = transport.run_task('gnmi_get', 'path' => '/system/config')
-        expect(result['status']).to eq('success')
+        result = transport.run_task(target, task, 'path' => '/system/config')
+        expect(result).to be_a(Bolt::Result)
+        expect(result.value['status']).to eq('success')
       end
 
-      it 'requires a path argument' do
-        result = transport.run_task('gnmi_get', {})
-        expect(result['status']).to eq('failure')
-        expect(result['error']).to match(/path.*required/i)
+      it 'strips module prefix from task name' do
+        task_with_prefix = instance_double('Bolt::Task', name: 'grpc::gnmi_get')
+        expect(mock_connection).to receive(:get).with('/system/config').and_return(get_response)
+
+        result = transport.run_task(target, task_with_prefix, 'path' => '/system/config')
+        expect(result.value['status']).to eq('success')
+      end
+
+      it 'returns error for missing path' do
+        result = transport.run_task(target, task, {})
+        expect(result).to be_a(Bolt::Result)
+        expect(result.value['_error']).to be_a(Hash)
+        expect(result.value['_error']['msg']).to match(/path.*required/i)
       end
     end
 
     context 'gnmi_capabilities task' do
+      let(:task) { instance_double('Bolt::Task', name: 'grpc::gnmi_capabilities') }
+
       let(:capabilities_response) do
         Gnmi::CapabilityResponse.new(
           supported_models: [
@@ -155,14 +182,17 @@ RSpec.describe Bolt::Transport::GRPC do
       it 'dispatches to connection.capabilities' do
         expect(mock_connection).to receive(:capabilities).and_return(capabilities_response)
 
-        result = transport.run_task('gnmi_capabilities', {})
-        expect(result['status']).to eq('success')
-        expect(result['gNMI_version']).to eq('0.10.0')
-        expect(result['supported_models']).to be_an(Array)
+        result = transport.run_task(target, task, {})
+        expect(result).to be_a(Bolt::Result)
+        expect(result.value['status']).to eq('success')
+        expect(result.value['gNMI_version']).to eq('0.10.0')
+        expect(result.value['supported_models']).to be_an(Array)
       end
     end
 
     context 'gnmi_set task' do
+      let(:task) { instance_double('Bolt::Task', name: 'grpc::gnmi_set') }
+
       let(:set_response) do
         Gnmi::SetResponse.new(
           timestamp: 1_000_000,
@@ -186,13 +216,14 @@ RSpec.describe Bolt::Transport::GRPC do
           updates: [{ path: '/interfaces/interface[name=ethernet1/1]/config', val: '{"description":"uplink"}' }]
         ).and_return(set_response)
 
-        result = transport.run_task('gnmi_set',
+        result = transport.run_task(target, task,
                                     'path' => '/interfaces/interface[name=ethernet1/1]/config',
                                     'operation' => 'update',
                                     'val' => '{"description":"uplink"}')
-        expect(result['status']).to eq('success')
-        expect(result['results']).to be_an(Array)
-        expect(result['results'][0]['op']).to eq('UPDATE')
+        expect(result).to be_a(Bolt::Result)
+        expect(result.value['status']).to eq('success')
+        expect(result.value['results']).to be_an(Array)
+        expect(result.value['results'][0]['op']).to eq('UPDATE')
       end
 
       it 'dispatches replace operation to connection.set' do
@@ -212,12 +243,12 @@ RSpec.describe Bolt::Transport::GRPC do
           replaces: [{ path: '/system/config', val: '{"hostname":"fw2"}' }]
         ).and_return(replace_response)
 
-        result = transport.run_task('gnmi_set',
+        result = transport.run_task(target, task,
                                     'path' => '/system/config',
                                     'operation' => 'replace',
                                     'val' => '{"hostname":"fw2"}')
-        expect(result['status']).to eq('success')
-        expect(result['results'][0]['op']).to eq('REPLACE')
+        expect(result.value['status']).to eq('success')
+        expect(result.value['results'][0]['op']).to eq('REPLACE')
       end
 
       it 'dispatches delete operation to connection.set' do
@@ -240,54 +271,79 @@ RSpec.describe Bolt::Transport::GRPC do
           deletes: ['/interfaces/interface[name=ethernet1/3]']
         ).and_return(delete_response)
 
-        result = transport.run_task('gnmi_set',
+        result = transport.run_task(target, task,
                                     'path' => '/interfaces/interface[name=ethernet1/3]',
                                     'operation' => 'delete')
-        expect(result['status']).to eq('success')
-        expect(result['results'][0]['op']).to eq('DELETE')
+        expect(result.value['status']).to eq('success')
+        expect(result.value['results'][0]['op']).to eq('DELETE')
       end
 
       it 'returns error for missing path' do
-        result = transport.run_task('gnmi_set', 'operation' => 'update', 'val' => '{}')
-        expect(result['status']).to eq('failure')
-        expect(result['error']).to match(/path.*required/i)
+        result = transport.run_task(target, task, 'operation' => 'update', 'val' => '{}')
+        expect(result.value['_error']['msg']).to match(/path.*required/i)
       end
 
       it 'returns error for missing operation' do
-        result = transport.run_task('gnmi_set', 'path' => '/system/config')
-        expect(result['status']).to eq('failure')
-        expect(result['error']).to match(/operation.*required/i)
+        result = transport.run_task(target, task, 'path' => '/system/config')
+        expect(result.value['_error']['msg']).to match(/operation.*required/i)
       end
 
       it 'returns error for invalid operation' do
-        result = transport.run_task('gnmi_set', 'path' => '/system/config', 'operation' => 'invalid')
-        expect(result['status']).to eq('failure')
-        expect(result['error']).to match(/unsupported operation/i)
+        result = transport.run_task(target, task, 'path' => '/system/config', 'operation' => 'invalid')
+        expect(result.value['_error']['msg']).to match(/unsupported operation/i)
       end
     end
 
     context 'unknown task' do
-      it 'returns an error for unsupported tasks' do
-        result = transport.run_task('unknown_task', {})
-        expect(result['status']).to eq('failure')
-        expect(result['error']).to match(/unsupported task/i)
+      let(:task) { instance_double('Bolt::Task', name: 'grpc::unknown_task') }
+
+      it 'returns a result with error for unsupported tasks' do
+        result = transport.run_task(target, task, {})
+        expect(result).to be_a(Bolt::Result)
+        expect(result.value['_error']['msg']).to match(/unsupported task/i)
       end
     end
   end
 
-  describe '#upload_file' do
-    it 'returns an error (not supported)' do
-      result = transport.upload_file('/local/path', '/remote/path')
-      expect(result['status']).to eq('failure')
-      expect(result['error']).to match(/not supported/i)
+  describe '#run_script' do
+    it 'raises NotImplementedError' do
+      expect {
+        transport.run_script(target, '/path/to/script.sh', [])
+      }.to raise_error(NotImplementedError, /does not support running scripts/)
     end
   end
 
-  describe '#download_file' do
-    it 'returns an error (not supported)' do
-      result = transport.download_file('/remote/path', '/local/path')
-      expect(result['status']).to eq('failure')
-      expect(result['error']).to match(/not supported/i)
+  describe '#upload' do
+    it 'raises NotImplementedError' do
+      expect {
+        transport.upload(target, '/local/path', '/remote/path')
+      }.to raise_error(NotImplementedError, /does not support file upload/)
+    end
+  end
+
+  describe '#download' do
+    it 'raises NotImplementedError' do
+      expect {
+        transport.download(target, '/remote/path', '/local/path')
+      }.to raise_error(NotImplementedError, /does not support file download/)
+    end
+  end
+
+  describe '#connected?' do
+    it 'returns true when capabilities succeeds' do
+      expect(mock_connection).to receive(:capabilities).and_return(
+        Gnmi::CapabilityResponse.new(gNMI_version: '0.10.0')
+      )
+
+      expect(transport.connected?(target)).to be true
+    end
+
+    it 'returns false when capabilities raises' do
+      expect(mock_connection).to receive(:capabilities).and_raise(
+        Bolt::Transport::GRPC::ConnectionError.new('Connection refused')
+      )
+
+      expect(transport.connected?(target)).to be false
     end
   end
 end

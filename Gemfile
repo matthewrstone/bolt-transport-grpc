@@ -2,8 +2,8 @@
 
 source 'https://rubygems.org'
 
-gem 'grpc', '~> 1.67'
-gem 'google-protobuf', '~> 4.29'
+gem 'bolt', '~> 4.0'
+gem 'bolt_transport_grpc', path: '.', require: 'bolt_transport_grpc'
 
 group :development do
   gem 'grpc-tools', '~> 1.67'
