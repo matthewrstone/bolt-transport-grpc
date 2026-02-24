@@ -1,0 +1,18 @@
+{
+  "description": "Perform a gNMI Set request (update, replace, or delete) on the specified OpenConfig path",
+  "parameters": {
+    "path": {
+      "description": "OpenConfig path to modify (e.g. /interfaces/interface[name=ethernet1/1]/config)",
+      "type": "String"
+    },
+    "operation": {
+      "description": "Set operation type: update, replace, or delete",
+      "type": "String"
+    },
+    "val": {
+      "description": "JSON value for update/replace operations (not required for delete)",
+      "type": "Optional[String]"
+    }
+  },
+  "input_method": "stdin"
+}

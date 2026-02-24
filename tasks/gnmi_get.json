@@ -1,0 +1,10 @@
+{
+  "description": "Perform a gNMI Get request for the specified OpenConfig path",
+  "parameters": {
+    "path": {
+      "description": "OpenConfig path to query (e.g. /interfaces/interface[name=ethernet1/1]/state)",
+      "type": "String"
+    }
+  },
+  "input_method": "stdin"
+}

@@ -1,0 +1,5 @@
+{
+  "description": "Retrieve gNMI capabilities from the target device",
+  "parameters": {},
+  "input_method": "stdin"
+}

@@ -1,0 +1,6 @@
+---
+name: grpc
+modules: []
+plans:
+  - grpc::configure_interfaces
+  - grpc::audit_config
